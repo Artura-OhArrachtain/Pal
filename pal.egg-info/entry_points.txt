@@ -1,0 +1,2 @@
+[console_scripts]
+pal-cli = pal_core.cli:main

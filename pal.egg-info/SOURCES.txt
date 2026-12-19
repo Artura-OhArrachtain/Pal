@@ -1,0 +1,11 @@
+README.md
+pyproject.toml
+pal.egg-info/PKG-INFO
+pal.egg-info/SOURCES.txt
+pal.egg-info/dependency_links.txt
+pal.egg-info/entry_points.txt
+pal.egg-info/requires.txt
+pal.egg-info/top_level.txt
+pal_core/__init__.py
+pal_core/model.py
+tests/test_basic.py

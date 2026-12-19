@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pal"
+version = "0.1.0"
+description = "LLM base model named Pal"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.0.0",
+    "transformers>=4.35.0",
+    "datasets>=2.14.0",
+    "tiktoken>=0.5.1",
+    "numpy>=1.24",
+    "pandas>=2.1",
+]
+
+[tool.setuptools]
+package-dir = {"" = "pkg"}
+
+[tool.setuptools.packages.find]
+where = ["pkg"]
+
+[project.scripts]
+pal-cli = "pal_core.cli:main"

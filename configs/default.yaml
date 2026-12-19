@@ -1,0 +1,9 @@
+model_name: pal
+model_type: base
+dimension: 768
+layers: 12
+hidden_size: 768
+num_heads: 12
+max_seq_length: 512
+dropout: 0.1
+device: auto
