@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pal Chat</title>
+  <style>
+    body {
+      display: flex;
+      height: 100vh;
+      margin: 0;
+      overflow: hidden;
+    }
+
+    #sidebar {
+      width: 260px;
+      background: #171717;
+      color: #ececec;
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid #2f2f2f;
+      transition: width 0.2s ease, opacity 0.2s ease;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    #sidebar.collapsed {
+      width: 0;
+      border-right: none;
+      opacity: 0;
+    }
+
+    .sidebar-header {
+      padding: 12px;
+      border-bottom: 1px solid #2f2f2f;
+    }
+
+    #new-chat-btn {
+      width: 100%;
+      padding: 10px;
+      background: #2a2a2a;
+      color: #fff;
+      border: 1px solid #3f3f3f;
+      border-radius: 6px;
+      cursor: pointer;
+      text-align: left;
+      font-weight: 500;
+    }
+
+    #new-chat-btn:hover {
+      background: #353535;
+    }
+
+    #session-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px;
+    }
+
+    .session-item {
+      padding: 10px 12px;
+      margin-bottom: 4px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.9rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: #b4b4b4;
+    }
+
+    .session-item:hover {
+      background: #242424;
+      color: #fff;
+    }
+
+    .session-item.active {
+      background: #2f2f2f;
+      color: #fff;
+      font-weight: 600;
+    }
+
+    #main-wrapper {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .top-bar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 16px;
+      border-bottom: 1px solid #2f2f2f;
+    }
+
+    #toggle-sidebar-btn {
+      background: transparent;
+      border: 1px solid #3f3f3f;
+      color: inherit;
+      border-radius: 6px;
+      padding: 6px 10px;
+      cursor: pointer;
+    }
+
+    #chat {
+      flex: 1;
+      overflow-y: auto;
+      padding: 1rem;
+    }
+
+    .msg { padding: 0.75rem 1rem; border-radius: 8px; white-space: pre-wrap; line-height: 1.5; }
+    .user { background: #2563eb; align-self: flex-end; max-width: 80%; }
+    .assistant { background: #222; border: 1px solid #333; align-self: flex-start; max-width: 80%; }
+    form { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
+    input { flex: 1; padding: 0.75rem; border-radius: 6px; border: 1px solid #333; background: #1a1a1a; color: #fff; }
+    button { padding: 0.75rem 1.25rem; border-radius: 6px; border: none; background: #2563eb; color: #fff; cursor: pointer; }
+    button:disabled { opacity: 0.5; }
+  </style>
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="sidebar-header">
+      <button id="new-chat-btn" onclick="startNewChat()">+ New Chat</button>
+    </div>
+    <div id="session-list"></div>
+  </aside>
+
+  <div id="main-wrapper">
+    <header class="top-bar">
+      <button id="toggle-sidebar-btn" onclick="toggleSidebar()" title="Toggle History">☰</button>
+      <span>Pal</span>
+    </header>
+
+    <div id="chat"></div>
+
+    <form id="form">
+      <input id="input" placeholder="Send a message..." autocomplete="off" required />
+      <button id="btn" type="submit">Send</button>
+    </form>
+  </div>
+
+  <script>
+    const chatEl = document.getElementById("chat");
+    const formEl = document.getElementById("form");
+    const inputEl = document.getElementById("input");
+    const btnEl = document.getElementById("btn");
+    const toggleSidebarBtn = document.getElementById("toggle-sidebar-btn");
+
+    // Persist session ID across page reloads
+    let sessionId = localStorage.getItem("llm_session_id");
+    if (!sessionId) {
+      sessionId = crypto.randomUUID();
+      localStorage.setItem("llm_session_id", sessionId);
+    }
+
+    // Toggle sidebar collapsed state
+    function toggleSidebar() {
+      document.getElementById("sidebar").classList.toggle("collapsed");
+    }
+
+    // Load sessions from server and populate sidebar
+    async function loadSessions() {
+      const res = await fetch("/v1/sessions", {
+        headers: { "Authorization": `Bearer ${API_KEY}` }
+      });
+      if (!res.ok) return;
+
+      const data = await res.json();
+      const listEl = document.getElementById("session-list");
+      listEl.innerHTML = "";
+
+      data.sessions.forEach(s => {
+        const item = document.createElement("div");
+        item.className = "session-item" + (s.session_id === sessionId ? " active" : "");
+        item.textContent = s.title || "Untitled Chat";
+        item.title = s.title;
+        item.onclick = () => switchSession(s.session_id);
+        listEl.appendChild(item);
+      });
+    }
+
+    // Switch to a different chat session
+    async function switchSession(newId) {
+      if (newId === sessionId) return;
+      sessionId = newId;
+      localStorage.setItem("llm_session_id", sessionId);
+
+      document.getElementById("chat-container").innerHTML = "";
+      await loadHistory();
+      await loadSessions();
+    }
+
+    // Start a fresh conversation (new session)
+    function startNewChat() {
+      sessionId = crypto.randomUUID();
+      localStorage.setItem("llm_session_id", sessionId);
+      document.getElementById("chat").innerHTML = "";
+      loadSessions();
+    }
+
+    // Load saved messages on page load
+    async function loadHistory() {
+      const res = await fetch(`/v1/history/${sessionId}`, {
+        headers: { "Authorization": `Bearer ${API_KEY}` }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      data.messages.forEach(msg => appendBubble(msg.role, msg.content));
+    }
+
+    function appendBubble(role, text = "") {
+      const div = document.createElement("div");
+      div.className = `msg ${role}`;
+      div.textContent = text;
+      chatEl.appendChild(div);
+      window.scrollTo(0, document.body.scrollHeight);
+      return div;
+    }
+
+    formEl.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = inputEl.value.trim();
+      if (!text) return;
+
+      inputEl.value = "";
+      btnEl.disabled = true;
+
+      // Add user message to UI and server context
+      messages.push({ role: "user", content: text });
+      appendBubble("user", text);
+
+      // Send only session_id and latest prompt - server loads history
+      try {
+        const res = await fetch("/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${API_KEY}`
+          },
+          body: JSON.stringify({ session_id: sessionId, prompt: text, max_tokens: 200, temperature: 0.8 })
+        });
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+
+        // Add placeholder assistant bubble
+        const botBubble = appendBubble("assistant", "");
+        let assistantReply = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          const lines = decoder.decode(value, { stream: true }).split("\n");
+          for (const line of lines) {
+            if (!line.startsWith("data: ")) continue;
+            const data = line.slice(6);
+            if (data === "[DONE]") break;
+
+            const parsed = JSON.parse(data);
+            assistantReply += parsed.content;
+            botBubble.textContent = assistantReply;
+            window.scrollTo(0, document.body.scrollHeight);
+          }
+        }
+        // Save assistant reply to history (handled by server-side database)
+        messages.push({ role: "assistant", content: assistantReply });
+
+        // Refresh sessions list so new chat appears at top
+        await loadSessions();
+      } catch (err) {
+        botBubble.textContent = "Error: " + err.message;
+      } finally {
+        btnEl.disabled = false;
+        inputEl.focus();
+      }
+    });
+  </script>
+
+  <script>
+    // Initial load when index.html opens
+    loadHistory();
+    loadSessions();
+  </script>
+</body>
+</html>
+</html>
