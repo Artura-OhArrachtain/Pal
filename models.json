@@ -1,0 +1,28 @@
+{
+  "models": {
+    "pal-base": {
+      "description": "Base Pal model, general purpose",
+      "type": "local",
+      "context_length": 512,
+      "parameters": "125M"
+    },
+    "pal-sft": {
+      "description": "Pal SFT model, fine-tuned for conversation",
+      "type": "local",
+      "context_length": 512,
+      "parameters": "125M + SFT weights"
+    },
+    "pal-code": {
+      "description": "Pal model optimized for code generation",
+      "type": "local",
+      "context_length": 512,
+      "parameters": "125M + code fine-tuning"
+    },
+    "pal-pro": {
+      "description": "Cloud escalation model - external API",
+      "type": "cloud",
+      "api_endpoint": "https://api.openai.com/v1/chat/completions",
+      "requires_api_key": true
+    }
+  }
+}
