@@ -50,8 +50,8 @@ async def lifespan(app: FastAPI):
     ml_models["tokenizer"] = tokenizer
     ml_models["device"] = device
 
-    # Add stream_tokens method for KV-cached generation
-    model.stream_tokens = staticmethod(_stream_tokens)
+    # Add stream_tokens method for KV-cached generation (with Top-K, Top-P, repetition penalty)
+    model.stream_tokens = model.stream_tokens  # Use the method from model.py
 
     yield
 
@@ -154,7 +154,54 @@ async def generate_chat(
     save_message(session_id, "user", user_prompt, app_id=active_app)
     history = [{"role": "system", "content": "You are a helpful AI assistant."}] + get_history(session_id)
 
-    prompt_text = "".join(f"<|{m['role']}|>\n{m['content']}\n" for m in history) + "<|assistant|>\n"
+    # Compute prompt text from history
+    prompt_text = "".join(f"<|{m['role']}|>\\n{m['content']}\\n" for m in history) + "<|assistant|>\\n"
+# Token-aware history trimming: keep within ~75% of max_seq_len
+    # Always keep system prompt at index 0 and latest user prompt at the end
+    from pal_core.tokenizer import PalTokenizer
+    tokenizer = PalTokenizer(vocab_size=50257)
+
+    # Encode all messages and count tokens
+    encoded_messages = []
+    total_tokens = 0
+
+    for msg in history:
+        ids = tokenizer.encode(msg["content"], add_special_tokens=False)
+        encoded_messages.append((msg["role"], ids))
+        total_tokens += len(ids)
+
+    # Keep ~75% for prompt, reserve rest for generation
+    max_prompt_tokens = int(512 * 0.75)
+
+    # Build trimmed history from newest to oldest, stopping at token limit
+    trimmed = []
+    system_kept = False
+
+    # Process in reverse (newest first), but keep system at position 0
+    for i in range(len(encoded_messages) - 1, -1, -1):
+        role, ids = encoded_messages[i]
+        if role == "system" and not system_kept:
+            # Always keep system prompt
+            trimmed.insert(0, (role, ids))
+            system_kept = True
+            continue
+
+        # Try adding this message
+        if total_tokens + len(ids) <= max_prompt_tokens:
+            trim_pos = 1 if system_kept else 0
+            trimmed.insert(trim_pos, (role, ids))
+            total_tokens += len(ids)
+        else:
+            break
+
+    # Decode back to text
+    result = []
+    for role, ids in trimmed:
+        result.append(f"<|{role}|>\\n{tokenizer.decode(ids)}\\n")
+
+    prompt_text = "".join(result) + "<|assistant|>\\n"
+
+
 
     async def event_stream():
         full_reply = []
@@ -166,15 +213,19 @@ async def generate_chat(
                     prompt=prompt_text,
                     max_new_tokens=req.max_tokens,
                     temperature=req.temperature,
+                    top_k=40,
+                    top_p=0.9,
+                    repetition_penalty=1.1,
                     device=ml_models["device"],
                 ):
-                    if await request.is_disconnected() or "<|user|>" in chunk:
+                    if await request.is_disconnected() or "<|user|>" in chunk or "<|system|>" in chunk or "<|assistant|>" in chunk:
                         break
                     full_reply.append(chunk)
                     payload = json.dumps({"content": chunk, "session_id": session_id})
                     yield f"data: {payload}\n\n"
                     await asyncio.sleep(0)
             yield "data: [DONE]\n\n"
+            yield json.dumps({"usage": {"prompt_tokens": len(prompt_text.split()), "completion_tokens": len("".join(full_reply).split()), "total_tokens": len(prompt_text.split()) + len("".join(full_reply).split())}})
         finally:
             assistant_text = "".join(full_reply).strip()
             if assistant_text:

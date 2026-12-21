@@ -191,5 +191,111 @@ def create_pal_model(config=None):
     return PalLMFromScratch(config)
 
 
+    @torch.no_grad()
+    def stream_tokens(
+        self,
+        tokenizer,
+        prompt: str,
+        max_new_tokens: int = 200,
+        temperature: float = 0.8,
+        top_k: int = 40,
+        top_p: float = 0.9,
+        repetition_penalty: float = 1.0,
+        device: str = "cuda",
+    ):
+        """Generator that yields token strings one at a time with KV caching.
+
+        Step 0 processes the full prompt (prefill). Steps 1+ feed only the single newest token
+        (decode), leveraging past_key_values for O(N) generation instead of O((L+N)^2).
+
+        Implements:
+        - Top-K sampling: Trims the tail of unlikely tokens
+        - Top-P (nucleus) sampling: Cumulative probability trimming
+        - Repetition penalty: Discourages repeating tokens
+        - Stop sequences: Stops if EOS token appears
+        """
+        model.eval()
+        input_ids = tokenizer.encode(prompt, add_special_tokens=False)
+
+        # Guard against exceeding model context window
+        max_ctx = model.config.max_seq_length if hasattr(model.config, "max_seq_length") else 512
+        if len(input_ids) >= max_ctx:
+            input_ids = input_ids[-(max_ctx - max_new_tokens) :]
+
+        # Add BOS/eos if tokenizer has them
+        bos_id = tokenizer.basic.token_to_id.get("[BOS]", None)
+        eos_id = tokenizer.basic.token_to_id.get("[EOS]", None)
+
+        if bos_id is not None:
+            input_ids = [bos_id] + input_ids
+
+        curr_input = torch.tensor([input_ids], dtype=torch.long, device=device)
+        past_key_values = None
+
+        # Track seen tokens for repetition penalty
+        seen_tokens = set()
+
+        for _ in range(max_new_tokens):
+            # Forward pass with KV caching
+            logits, past_key_values = model(
+                curr_input,
+                past_key_values=past_key_values,
+                use_cache=True,
+            )
+
+            # Only look at the last token's logits
+            logits = logits[:, -1, :] / max(temperature, 1e-5)
+
+            # Apply repetition penalty
+            for token_id in range(logits.size(-1)):
+                if token_id in seen_tokens:
+                    logits[0, token_id] /= repetition_penalty
+
+            # Top-K sampling
+            if top_k > 0:
+                top_k_logits, _ = torch.topk(logits, min(top_k, logits.size(-1)))
+                logits[logits < top_k_logits[:, -1]] = float("-inf")
+
+            # Top-P (nucleus) sampling
+            if top_p > 0.0 and top_p < 1.0:
+                sorted_logits, sorted_indices = torch.sort(logits, descending=True, dim=-1)
+                cumulative_probs = torch.cumsum(torch.softmax(sorted_logits, dim=-1), dim=-1)
+
+                # Remove tokens with cumulative probability above the threshold
+                sorted_indices_to_remove = cumulative_probs > top_p
+
+                # Keep at least one token
+                sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].clone()
+                sorted_indices_to_remove[..., 0] = 0
+
+                # scatter back to original indexing
+                indices_to_remove = sorted_indices_to_remove.scatter(
+                    dim=-1, index=sorted_indices, src=sorted_indices_to_remove
+                )
+                logits[indices_to_remove] = float("-inf")
+
+            # Get probs and sample
+            probs = torch.softmax(logits, dim=-1)
+            next_token = torch.multinomial(probs, num_samples=1)
+
+            token_id = next_token.item()
+
+            # Check for stop sequences (EOS)
+            if eos_id is not None and token_id == eos_id:
+                break
+
+            # Check for user/system tags in the decoded text - stop if tag appears
+            decoded = tokenizer.decode([token_id])
+            if "<|user|>" in decoded or "<|system|>" in decoded or "<|assistant|>" in decoded:
+                break
+
+            seen_tokens.add(token_id)
+
+            # Yield the decoded token
+            yield tokenizer.decode([token_id])
+
+            # Feed only the single new token on the next loop
+            curr_input = next_token
+
 def count_model_params(model):
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
